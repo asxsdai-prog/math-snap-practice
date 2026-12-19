@@ -1,4 +1,4 @@
-﻿function toCleanLatex(value) {
+function toCleanLatex(value) {
   if (value == null) return "";
 
   let raw = "";

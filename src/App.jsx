@@ -1,4 +1,4 @@
-﻿import React, { useRef, useState, useEffect } from "react";
+import React, { useRef, useState, useEffect } from "react";
 import { Camera, Undo2, Trash2, CheckCircle2, Sparkles, Loader2, Lightbulb } from "lucide-react";
 import "katex/dist/katex.min.css";
 import katex from "katex";
@@ -73,7 +73,14 @@ export default function App() {
     ctx.lineWidth = 3;
 
     const drawPath = (points) => {
-      if (points.length < 2) return;
+      if (points.length === 0) return;
+      if (points.length === 1) {
+        ctx.beginPath();
+        ctx.arc(points[0].x, points[0].y, ctx.lineWidth / 2, 0, Math.PI * 2);
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.fill();
+        return;
+      }
       ctx.beginPath();
       ctx.moveTo(points[0].x, points[0].y);
       for (let i = 1; i < points.length; i++) {
@@ -196,9 +203,9 @@ export default function App() {
   };
 
   return (
-    <div style={{ maxWidth: 640, margin: "0 auto", padding: "20px 16px 40px", fontFamily: "system-ui, -apple-system, sans-serif" }}>
+    <div style={{ maxWidth: 640, margin: "0 auto", padding: "20px 16px 40px", fontFamily: "system-ui, -apple-system, sans-serif", color: "#0f172a" }}>
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-        <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0 }}>Math Snap</h1>
+        <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0, color: "#0f172a" }}>Math Snap</h1>
         <button
           onClick={() => fileInputRef.current?.click()}
           disabled={!!loading}
@@ -221,7 +228,7 @@ export default function App() {
       </header>
 
       {loading && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: 12, background: "#e0f2fe", borderRadius: 12, marginBottom: 16, fontSize: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: 12, background: "#e0f2fe", color: "#0c4a6e", borderRadius: 12, marginBottom: 16, fontSize: 14 }}>
           <Loader2 size={18} /> {loading}
         </div>
       )}
@@ -233,7 +240,7 @@ export default function App() {
       )}
 
       {problem ? (
-        <div style={{ background: "#fff", border: "1px solid #e2e8f0", borderRadius: 16, padding: 16, marginBottom: 16 }}>
+        <div style={{ background: "#fff", color: "#0f172a", border: "1px solid #e2e8f0", borderRadius: 16, padding: 16, marginBottom: 16 }}>
           <div style={{ fontSize: 12, fontWeight: 600, color: "#64748b", textTransform: "uppercase", marginBottom: 8 }}>
             {problem.topic}
           </div>
@@ -265,14 +272,14 @@ export default function App() {
             <button
               onClick={() => setStrokes((prev) => prev.slice(0, -1))}
               disabled={strokes.length === 0}
-              style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", fontSize: 13 }}
+              style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a", fontSize: 13, cursor: strokes.length === 0 ? "not-allowed" : "pointer", opacity: strokes.length === 0 ? 0.5 : 1 }}
             >
               <Undo2 size={15} /> Undo
             </button>
             <button
               onClick={() => { setStrokes([]); setFeedback(null); }}
               disabled={strokes.length === 0}
-              style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", fontSize: 13 }}
+              style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a", fontSize: 13, cursor: strokes.length === 0 ? "not-allowed" : "pointer", opacity: strokes.length === 0 ? 0.5 : 1 }}
             >
               <Trash2 size={15} /> Clear
             </button>
