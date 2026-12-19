@@ -1,0 +1,8 @@
+﻿{
+  "name": "Math Snap Practice",
+  "short_name": "MathSnap",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0f172a",
+  "start_url": "/"
+}
