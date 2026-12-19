@@ -1,7 +1,44 @@
 ﻿import React, { useRef, useState, useEffect } from "react";
 import { Camera, Undo2, Trash2, CheckCircle2, Sparkles, Loader2, Lightbulb } from "lucide-react";
 import "katex/dist/katex.min.css";
-import { BlockMath } from "react-katex";
+import katex from "katex";
+
+function SafeMath({ expression, fallback = "" }) {
+  const safeFallback =
+    typeof fallback === "string"
+      ? fallback
+      : fallback == null
+        ? ""
+        : String(fallback);
+
+  if (typeof expression !== "string" || !expression.trim()) {
+    return (
+      <div style={{ whiteSpace: "pre-wrap", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
+        {safeFallback || "Problem unavailable. Please try snapping the photo again."}
+      </div>
+    );
+  }
+
+  let html = null;
+  try {
+    html = katex.renderToString(expression, {
+      displayMode: true,
+      throwOnError: true,
+    });
+  } catch {
+    html = null;
+  }
+
+  if (html !== null) {
+    return <div dangerouslySetInnerHTML={{ __html: html }} />;
+  }
+
+  return (
+    <div style={{ whiteSpace: "pre-wrap", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
+      {safeFallback || expression}
+    </div>
+  );
+}
 
 export default function App() {
   const fileInputRef = useRef(null);
@@ -142,7 +179,10 @@ export default function App() {
         body: JSON.stringify({
           mode: "check",
           imageBase64,
-          problemLatex: problem.problem_latex,
+          problemLatex:
+            typeof problem.problem_latex === "string"
+              ? problem.problem_latex
+              : String(problem.problem_text || ""),
         }),
       });
       const data = await res.json();
@@ -198,7 +238,7 @@ export default function App() {
             {problem.topic}
           </div>
           <div style={{ fontSize: 18, overflowX: "auto" }}>
-            <BlockMath math={problem.problem_latex} />
+            <SafeMath expression={problem.problem_latex} fallback={problem.problem_text} />
           </div>
           {problem.hint && (
             <div style={{ marginTop: 10 }}>
