@@ -1,7 +1,15 @@
 import React, { useRef, useState, useEffect } from "react";
-import { Camera, Undo2, Trash2, CheckCircle2, Sparkles, Loader2, Lightbulb } from "lucide-react";
+import { Camera, Image as ImageIcon, Undo2, Trash2, CheckCircle2, Sparkles, Loader2, Lightbulb, ChevronDown, ChevronUp } from "lucide-react";
 import "katex/dist/katex.min.css";
 import katex from "katex";
+
+const EMPTY_STROKES = [];
+const COUNT_OPTIONS = [1, 2, 3, 4, 5];
+const DIFFICULTY_OPTIONS = [
+  { value: "easy", label: "Easy" },
+  { value: "medium", label: "Medium" },
+  { value: "hard", label: "Hard" },
+];
 
 function SafeMath({ expression, fallback = "" }) {
   const safeFallback =
@@ -41,17 +49,29 @@ function SafeMath({ expression, fallback = "" }) {
 }
 
 export default function App() {
-  const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const galleryInputRef = useRef(null);
   const canvasRef = useRef(null);
   const isDrawingRef = useRef(false);
 
-  const [strokes, setStrokes] = useState([]);
+  const [count, setCount] = useState(1);
+  const [difficulty, setDifficulty] = useState("medium");
+  const [includeHints, setIncludeHints] = useState(true);
+
+  const [topic, setTopic] = useState("");
+  const [problems, setProblems] = useState([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [strokesByQuestion, setStrokesByQuestion] = useState({});
   const [currentStroke, setCurrentStroke] = useState([]);
-  const [problem, setProblem] = useState(null);
-  const [feedback, setFeedback] = useState(null);
-  const [showHint, setShowHint] = useState(false);
+  const [feedbackByQuestion, setFeedbackByQuestion] = useState({});
+  const [hintOpenByQuestion, setHintOpenByQuestion] = useState({});
   const [loading, setLoading] = useState("");
   const [error, setError] = useState("");
+
+  const currentProblem = problems[activeIndex] || null;
+  const strokes = strokesByQuestion[activeIndex] || EMPTY_STROKES;
+  const feedback = feedbackByQuestion[activeIndex] || null;
+  const showHint = Boolean(hintOpenByQuestion[activeIndex]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -113,7 +133,11 @@ export default function App() {
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
     if (currentStroke.length > 0) {
-      setStrokes((prev) => [...prev, currentStroke]);
+      const strokeToSave = currentStroke;
+      setStrokesByQuestion((prev) => ({
+        ...prev,
+        [activeIndex]: [...(prev[activeIndex] || []), strokeToSave],
+      }));
       setCurrentStroke([]);
     }
   };
@@ -150,21 +174,44 @@ export default function App() {
     const file = e.target.files?.[0];
     if (!file) return;
     setError("");
-    setFeedback(null);
-    setShowHint(false);
-    setStrokes([]);
-    setLoading("Reading photo & generating new problem...");
+    setFeedbackByQuestion({});
+    setHintOpenByQuestion({});
+    setStrokesByQuestion({});
+    setCurrentStroke([]);
+    setActiveIndex(0);
+    setLoading(
+      count === 1
+        ? "Reading photo & generating new problem..."
+        : `Reading photo & generating ${count} problems...`
+    );
 
     try {
       const imageBase64 = await compressImage(file);
       const res = await fetch("/api/math", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "generate", imageBase64 }),
+        body: JSON.stringify({
+          mode: "generate",
+          imageBase64,
+          count,
+          difficulty,
+          includeHints,
+        }),
       });
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || "Failed to generate problem");
-      setProblem(data);
+
+      const nextProblems = Array.isArray(data.problems)
+        ? data.problems
+        : data.problem_latex || data.problem_text
+          ? [data]
+          : [];
+      if (nextProblems.length === 0) {
+        throw new Error("No practice problems were returned. Please try another photo.");
+      }
+
+      setTopic(typeof data.topic === "string" ? data.topic : "");
+      setProblems(nextProblems);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -174,8 +221,9 @@ export default function App() {
   };
 
   const handleCheckWork = async () => {
-    if (!problem || strokes.length === 0) return;
+    if (!currentProblem || strokes.length === 0) return;
     setError("");
+    const questionIndex = activeIndex;
     setLoading("Checking your handwritten steps...");
 
     try {
@@ -187,14 +235,17 @@ export default function App() {
           mode: "check",
           imageBase64,
           problemLatex:
-            typeof problem.problem_latex === "string"
-              ? problem.problem_latex
-              : String(problem.problem_text || ""),
+            typeof currentProblem.problem_latex === "string"
+              ? currentProblem.problem_latex
+              : String(currentProblem.problem_text || ""),
         }),
       });
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || "Failed to check work");
-      setFeedback(data);
+      setFeedbackByQuestion((prev) => ({
+        ...prev,
+        [questionIndex]: data,
+      }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -202,30 +253,183 @@ export default function App() {
     }
   };
 
+  const handleSelectQuestion = (idx) => {
+    if (idx === activeIndex) return;
+    isDrawingRef.current = false;
+    setCurrentStroke([]);
+    setError("");
+    setActiveIndex(idx);
+  };
+
+  const handleUndo = () => {
+    setStrokesByQuestion((prev) => ({
+      ...prev,
+      [activeIndex]: (prev[activeIndex] || []).slice(0, -1),
+    }));
+  };
+
+  const handleClear = () => {
+    setStrokesByQuestion((prev) => ({
+      ...prev,
+      [activeIndex]: [],
+    }));
+    setFeedbackByQuestion((prev) => {
+      const next = { ...prev };
+      delete next[activeIndex];
+      return next;
+    });
+  };
+
+  const toggleHint = () => {
+    setHintOpenByQuestion((prev) => ({
+      ...prev,
+      [activeIndex]: !prev[activeIndex],
+    }));
+  };
+
   return (
     <div style={{ maxWidth: 640, margin: "0 auto", padding: "20px 16px 40px", fontFamily: "system-ui, -apple-system, sans-serif", color: "#0f172a" }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+      <header style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14 }}>
         <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0, color: "#0f172a" }}>Math Snap</h1>
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          disabled={!!loading}
-          style={{
-            display: "flex", alignItems: "center", gap: 6,
-            background: "#0f172a", color: "#fff", border: "none",
-            borderRadius: 12, padding: "10px 14px", fontSize: 14, fontWeight: 600, cursor: "pointer"
-          }}
-        >
-          <Camera size={18} /> Snap Problem
-        </button>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <button
+            onClick={() => galleryInputRef.current?.click()}
+            disabled={!!loading}
+            style={{
+              display: "flex", alignItems: "center", gap: 6,
+              background: "#fff", color: "#0f172a", border: "1px solid #cbd5e1",
+              borderRadius: 12, padding: "10px 12px", fontSize: 14, fontWeight: 600,
+              cursor: loading ? "not-allowed" : "pointer", opacity: loading ? 0.6 : 1,
+            }}
+          >
+            <ImageIcon size={17} /> Upload Gallery
+          </button>
+          <button
+            onClick={() => cameraInputRef.current?.click()}
+            disabled={!!loading}
+            style={{
+              display: "flex", alignItems: "center", gap: 6,
+              background: "#0f172a", color: "#fff", border: "none",
+              borderRadius: 12, padding: "10px 14px", fontSize: 14, fontWeight: 600,
+              cursor: loading ? "not-allowed" : "pointer", opacity: loading ? 0.6 : 1,
+            }}
+          >
+            <Camera size={18} /> Snap Problem
+          </button>
+        </div>
         <input
-          ref={fileInputRef}
+          ref={cameraInputRef}
           type="file"
           accept="image/*"
           capture="environment"
           onChange={handlePhotoUpload}
           style={{ display: "none" }}
         />
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handlePhotoUpload}
+          style={{ display: "none" }}
+        />
       </header>
+
+      <section
+        style={{
+          background: "#fff",
+          color: "#0f172a",
+          border: "1px solid #e2e8f0",
+          borderRadius: 16,
+          padding: "12px 14px",
+          marginBottom: 16,
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+        }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>Questions</span>
+          <div style={{ display: "flex", gap: 6 }}>
+            {COUNT_OPTIONS.map((num) => {
+              const selected = count === num;
+              return (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => setCount(num)}
+                  disabled={!!loading}
+                  aria-pressed={selected}
+                  style={{
+                    minWidth: 34,
+                    height: 32,
+                    borderRadius: 8,
+                    border: selected ? "1px solid #0f172a" : "1px solid #cbd5e1",
+                    background: selected ? "#0f172a" : "#fff",
+                    color: selected ? "#fff" : "#0f172a",
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: loading ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {num}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>Difficulty</span>
+          <div style={{ display: "flex", gap: 6 }}>
+            {DIFFICULTY_OPTIONS.map((opt) => {
+              const selected = difficulty === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setDifficulty(opt.value)}
+                  disabled={!!loading}
+                  aria-pressed={selected}
+                  style={{
+                    padding: "6px 11px",
+                    borderRadius: 8,
+                    border: selected ? "1px solid #2563eb" : "1px solid #cbd5e1",
+                    background: selected ? "#2563eb" : "#fff",
+                    color: selected ? "#fff" : "#0f172a",
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: loading ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <label
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            fontSize: 13,
+            fontWeight: 600,
+            color: "#334155",
+            cursor: loading ? "not-allowed" : "pointer",
+            userSelect: "none",
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={includeHints}
+            disabled={!!loading}
+            onChange={(e) => setIncludeHints(e.target.checked)}
+            style={{ width: 16, height: 16, accentColor: "#0f172a", cursor: loading ? "not-allowed" : "pointer" }}
+          />
+          Include hints
+        </label>
+      </section>
 
       {loading && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: 12, background: "#e0f2fe", color: "#0c4a6e", borderRadius: 12, marginBottom: 16, fontSize: 14 }}>
@@ -239,45 +443,110 @@ export default function App() {
         </div>
       )}
 
-      {problem ? (
+      {currentProblem ? (
         <div style={{ background: "#fff", color: "#0f172a", border: "1px solid #e2e8f0", borderRadius: 16, padding: 16, marginBottom: 16 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }} role="tablist" aria-label="Practice questions">
+            {problems.map((_, idx) => {
+              const isActive = idx === activeIndex;
+              const isDone = Boolean(feedbackByQuestion[idx]?.is_correct);
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => handleSelectQuestion(idx)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    padding: "6px 12px",
+                    borderRadius: 999,
+                    border: isActive ? "1px solid #0f172a" : "1px solid #cbd5e1",
+                    background: isActive ? "#0f172a" : isDone ? "#dcfce7" : "#f8fafc",
+                    color: isActive ? "#fff" : isDone ? "#166534" : "#0f172a",
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Q{idx + 1}
+                  {isDone && <CheckCircle2 size={13} color={isActive ? "#86efac" : "#16a34a"} />}
+                </button>
+              );
+            })}
+          </div>
+
           <div style={{ fontSize: 12, fontWeight: 600, color: "#64748b", textTransform: "uppercase", marginBottom: 8 }}>
-            {problem.topic}
+            {currentProblem.topic || topic}
           </div>
-          <div style={{ fontSize: 18, overflowX: "auto" }}>
-            <SafeMath expression={problem.problem_latex} fallback={problem.problem_text} />
+          <div style={{ fontSize: 18, overflowX: "auto", color: "#0f172a" }}>
+            <SafeMath expression={currentProblem.problem_latex} fallback={currentProblem.problem_text} />
           </div>
-          {problem.hint && (
-            <div style={{ marginTop: 10 }}>
+          {currentProblem.hint && (
+            <div style={{ marginTop: 12 }}>
               <button
-                onClick={() => setShowHint(!showHint)}
-                style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "none", border: "none", color: "#0284c7", fontSize: 13, fontWeight: 600, cursor: "pointer", padding: 0 }}
+                type="button"
+                onClick={toggleHint}
+                aria-expanded={showHint}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  background: "#f0f9ff",
+                  border: "1px solid #bae6fd",
+                  borderRadius: 8,
+                  color: "#0369a1",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  padding: "6px 10px",
+                }}
               >
-                <Lightbulb size={15} /> {showHint ? "Hide Hint" : "Show Hint"}
+                <Lightbulb size={15} />
+                {showHint ? "Hide Hint" : "Show Hint"}
+                {showHint ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
-              {showHint && <p style={{ fontSize: 13, color: "#334155", marginTop: 6 }}>{problem.hint}</p>}
+              {showHint && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: "#f0f9ff",
+                    border: "1px solid #bae6fd",
+                    color: "#0c4a6e",
+                    fontSize: 13,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {currentProblem.hint}
+                </div>
+              )}
             </div>
           )}
         </div>
       ) : (
         <div style={{ background: "#fff", border: "1px dashed #cbd5e1", borderRadius: 16, padding: 28, textAlign: "center", marginBottom: 16, color: "#64748b", fontSize: 14 }}>
-          Tap <strong>Snap Problem</strong> to take a photo of a worksheet equation and generate a new practice problem.
+          Choose your options above, then tap <strong>Snap Problem</strong> or <strong>Upload Gallery</strong> to generate practice problems.
         </div>
       )}
 
       <div style={{ marginBottom: 12 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-          <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>Write your steps below</span>
+          <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>
+            {currentProblem ? `Write your steps for Q${activeIndex + 1} below` : "Write your steps below"}
+          </span>
           <div style={{ display: "flex", gap: 8 }}>
             <button
-              onClick={() => setStrokes((prev) => prev.slice(0, -1))}
+              onClick={handleUndo}
               disabled={strokes.length === 0}
               style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a", fontSize: 13, cursor: strokes.length === 0 ? "not-allowed" : "pointer", opacity: strokes.length === 0 ? 0.5 : 1 }}
             >
               <Undo2 size={15} /> Undo
             </button>
             <button
-              onClick={() => { setStrokes([]); setFeedback(null); }}
+              onClick={handleClear}
               disabled={strokes.length === 0}
               style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a", fontSize: 13, cursor: strokes.length === 0 ? "not-allowed" : "pointer", opacity: strokes.length === 0 ? 0.5 : 1 }}
             >
@@ -306,13 +575,13 @@ export default function App() {
 
       <button
         onClick={handleCheckWork}
-        disabled={!problem || strokes.length === 0 || !!loading}
+        disabled={!currentProblem || strokes.length === 0 || !!loading}
         style={{
           width: "100%",
           padding: 14,
           borderRadius: 12,
           border: "none",
-          background: problem && strokes.length > 0 ? "#2563eb" : "#94a3b8",
+          background: currentProblem && strokes.length > 0 ? "#2563eb" : "#94a3b8",
           color: "#fff",
           fontSize: 16,
           fontWeight: 600,
@@ -320,7 +589,7 @@ export default function App() {
           alignItems: "center",
           justifyContent: "center",
           gap: 8,
-          cursor: "pointer",
+          cursor: !currentProblem || strokes.length === 0 || !!loading ? "not-allowed" : "pointer",
         }}
       >
         <Sparkles size={18} /> Check My Work
