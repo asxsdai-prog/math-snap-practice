@@ -1,15 +1,116 @@
 import React, { useRef, useState, useEffect } from "react";
-import { Camera, Image as ImageIcon, Undo2, Trash2, CheckCircle2, Sparkles, Loader2, Lightbulb, ChevronDown, ChevronUp } from "lucide-react";
+import {
+  Camera,
+  Image as ImageIcon,
+  Undo2,
+  Trash2,
+  CheckCircle2,
+  Sparkles,
+  Loader2,
+  Lightbulb,
+  ChevronDown,
+  ChevronUp,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  Pencil,
+  Hand,
+} from "lucide-react";
 import "katex/dist/katex.min.css";
 import katex from "katex";
 
 const EMPTY_STROKES = [];
+const DEFAULT_VIEW = { zoom: 1, panX: 0, panY: 0 };
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3.0;
+const ZOOM_STEP = 0.25;
+const STROKE_WIDTH = 3;
 const COUNT_OPTIONS = [1, 2, 3, 4, 5];
 const DIFFICULTY_OPTIONS = [
   { value: "easy", label: "Easy" },
   { value: "medium", label: "Medium" },
   { value: "hard", label: "Hard" },
 ];
+
+function drawStroke(ctx, points, lineWidth = STROKE_WIDTH) {
+  if (!points || points.length === 0) return;
+  if (points.length === 1) {
+    ctx.beginPath();
+    ctx.arc(points[0].x, points[0].y, lineWidth / 2, 0, Math.PI * 2);
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fill();
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) {
+    ctx.lineTo(points[i].x, points[i].y);
+  }
+  ctx.stroke();
+}
+
+function exportStrokesToDataUrl(strokes) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const stroke of strokes) {
+    for (const pt of stroke) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null;
+
+  const strokePad = STROKE_WIDTH / 2;
+  minX -= strokePad;
+  minY -= strokePad;
+  maxX += strokePad;
+  maxY += strokePad;
+
+  const padding = 24;
+  const rawW = Math.max(1, maxX - minX) + padding * 2;
+  const rawH = Math.max(1, maxY - minY) + padding * 2;
+  const maxDim = 1280;
+  const minDim = 320;
+
+  let scale = 1;
+  if (Math.max(rawW, rawH) > maxDim) {
+    scale = maxDim / Math.max(rawW, rawH);
+  } else if (Math.max(rawW, rawH) < minDim) {
+    scale = Math.min(2, minDim / Math.max(rawW, rawH));
+  }
+
+  const outW = Math.max(minDim, Math.ceil(rawW * scale));
+  const outH = Math.max(200, Math.ceil(rawH * scale));
+  const offsetX = (outW - (maxX - minX) * scale) / 2 - minX * scale;
+  const offsetY = (outH - (maxY - minY) * scale) / 2 - minY * scale;
+
+  const off = document.createElement("canvas");
+  off.width = outW;
+  off.height = outH;
+  const ctx = off.getContext("2d");
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, outW, outH);
+
+  ctx.translate(offsetX, offsetY);
+  ctx.scale(scale, scale);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#0f172a";
+  ctx.lineWidth = STROKE_WIDTH;
+
+  for (const stroke of strokes) {
+    drawStroke(ctx, stroke, STROKE_WIDTH);
+  }
+
+  return off.toDataURL("image/png");
+}
 
 function SafeMath({ expression, fallback = "" }) {
   const safeFallback =
@@ -53,6 +154,8 @@ export default function App() {
   const galleryInputRef = useRef(null);
   const canvasRef = useRef(null);
   const isDrawingRef = useRef(false);
+  const isPanningRef = useRef(false);
+  const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
 
   const [count, setCount] = useState(1);
   const [difficulty, setDifficulty] = useState("medium");
@@ -63,6 +166,8 @@ export default function App() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [strokesByQuestion, setStrokesByQuestion] = useState({});
   const [currentStroke, setCurrentStroke] = useState([]);
+  const [viewByQuestion, setViewByQuestion] = useState({});
+  const [toolMode, setToolMode] = useState("draw");
   const [feedbackByQuestion, setFeedbackByQuestion] = useState({});
   const [hintOpenByQuestion, setHintOpenByQuestion] = useState({});
   const [loading, setLoading] = useState("");
@@ -70,6 +175,7 @@ export default function App() {
 
   const currentProblem = problems[activeIndex] || null;
   const strokes = strokesByQuestion[activeIndex] || EMPTY_STROKES;
+  const view = viewByQuestion[activeIndex] || DEFAULT_VIEW;
   const feedback = feedbackByQuestion[activeIndex] || null;
   const showHint = Boolean(hintOpenByQuestion[activeIndex]);
 
@@ -87,49 +193,73 @@ export default function App() {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, rect.width, rect.height);
 
+    ctx.save();
+    ctx.translate(view.panX, view.panY);
+    ctx.scale(view.zoom, view.zoom);
+
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.strokeStyle = "#0f172a";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = STROKE_WIDTH;
 
-    const drawPath = (points) => {
-      if (points.length === 0) return;
-      if (points.length === 1) {
-        ctx.beginPath();
-        ctx.arc(points[0].x, points[0].y, ctx.lineWidth / 2, 0, Math.PI * 2);
-        ctx.fillStyle = ctx.strokeStyle;
-        ctx.fill();
-        return;
-      }
-      ctx.beginPath();
-      ctx.moveTo(points[0].x, points[0].y);
-      for (let i = 1; i < points.length; i++) {
-        ctx.lineTo(points[i].x, points[i].y);
-      }
-      ctx.stroke();
-    };
+    strokes.forEach((stroke) => drawStroke(ctx, stroke, STROKE_WIDTH));
+    if (currentStroke.length > 0) drawStroke(ctx, currentStroke, STROKE_WIDTH);
+    ctx.restore();
+  }, [strokes, currentStroke, view]);
 
-    strokes.forEach(drawPath);
-    if (currentStroke.length > 0) drawPath(currentStroke);
-  }, [strokes, currentStroke]);
-
-  const getPoint = (e) => {
+  const getScreenPoint = (e) => {
     const rect = canvasRef.current.getBoundingClientRect();
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   };
 
+  const toWorldPoint = (screenPt, currentView) => ({
+    x: (screenPt.x - currentView.panX) / currentView.zoom,
+    y: (screenPt.y - currentView.panY) / currentView.zoom,
+  });
+
   const handlePointerDown = (e) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    const screenPt = getScreenPoint(e);
+    if (toolMode === "pan") {
+      isPanningRef.current = true;
+      panStartRef.current = {
+        x: screenPt.x,
+        y: screenPt.y,
+        panX: view.panX,
+        panY: view.panY,
+      };
+      return;
+    }
     isDrawingRef.current = true;
-    setCurrentStroke([getPoint(e)]);
+    setCurrentStroke([toWorldPoint(screenPt, view)]);
   };
 
   const handlePointerMove = (e) => {
+    const screenPt = getScreenPoint(e);
+    if (isPanningRef.current) {
+      const dx = screenPt.x - panStartRef.current.x;
+      const dy = screenPt.y - panStartRef.current.y;
+      const nextPanX = panStartRef.current.panX + dx;
+      const nextPanY = panStartRef.current.panY + dy;
+      setViewByQuestion((prev) => ({
+        ...prev,
+        [activeIndex]: {
+          zoom: (prev[activeIndex] || DEFAULT_VIEW).zoom,
+          panX: nextPanX,
+          panY: nextPanY,
+        },
+      }));
+      return;
+    }
     if (!isDrawingRef.current) return;
-    setCurrentStroke((prev) => [...prev, getPoint(e)]);
+    setCurrentStroke((prev) => [...prev, toWorldPoint(screenPt, view)]);
   };
 
   const handlePointerUp = () => {
+    if (isPanningRef.current) {
+      isPanningRef.current = false;
+      return;
+    }
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
     if (currentStroke.length > 0) {
@@ -140,6 +270,39 @@ export default function App() {
       }));
       setCurrentStroke([]);
     }
+  };
+
+  const applyZoom = (delta) => {
+    const canvas = canvasRef.current;
+    const rect = canvas ? canvas.getBoundingClientRect() : { width: 320, height: 360 };
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+
+    setViewByQuestion((prev) => {
+      const cur = prev[activeIndex] || DEFAULT_VIEW;
+      const nextZoom = Math.min(
+        MAX_ZOOM,
+        Math.max(MIN_ZOOM, Math.round((cur.zoom + delta) * 100) / 100)
+      );
+      if (nextZoom === cur.zoom) return prev;
+      const worldCenterX = (cx - cur.panX) / cur.zoom;
+      const worldCenterY = (cy - cur.panY) / cur.zoom;
+      return {
+        ...prev,
+        [activeIndex]: {
+          zoom: nextZoom,
+          panX: cx - worldCenterX * nextZoom,
+          panY: cy - worldCenterY * nextZoom,
+        },
+      };
+    });
+  };
+
+  const handleResetView = () => {
+    setViewByQuestion((prev) => ({
+      ...prev,
+      [activeIndex]: { ...DEFAULT_VIEW },
+    }));
   };
 
   const compressImage = (file) =>
@@ -177,6 +340,7 @@ export default function App() {
     setFeedbackByQuestion({});
     setHintOpenByQuestion({});
     setStrokesByQuestion({});
+    setViewByQuestion({});
     setCurrentStroke([]);
     setActiveIndex(0);
     setLoading(
@@ -227,7 +391,8 @@ export default function App() {
     setLoading("Checking your handwritten steps...");
 
     try {
-      const imageBase64 = canvasRef.current.toDataURL("image/png");
+      const imageBase64 = exportStrokesToDataUrl(strokes);
+      if (!imageBase64) throw new Error("Write at least one step before checking.");
       const res = await fetch("/api/math", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -256,6 +421,7 @@ export default function App() {
   const handleSelectQuestion = (idx) => {
     if (idx === activeIndex) return;
     isDrawingRef.current = false;
+    isPanningRef.current = false;
     setCurrentStroke([]);
     setError("");
     setActiveIndex(idx);
@@ -533,24 +699,107 @@ export default function App() {
       )}
 
       <div style={{ marginBottom: 12 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
           <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>
             {currentProblem ? `Write your steps for Q${activeIndex + 1} below` : "Write your steps below"}
           </span>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <div style={{ display: "inline-flex", border: "1px solid #cbd5e1", borderRadius: 8, overflow: "hidden" }} role="group" aria-label="Canvas mode">
+              <button
+                type="button"
+                onClick={() => setToolMode("draw")}
+                aria-pressed={toolMode === "draw"}
+                title="Draw mode"
+                style={{
+                  display: "flex", alignItems: "center", gap: 4,
+                  padding: "6px 9px", border: "none",
+                  background: toolMode === "draw" ? "#0f172a" : "#fff",
+                  color: toolMode === "draw" ? "#fff" : "#0f172a",
+                  fontSize: 12, fontWeight: 600, cursor: "pointer",
+                }}
+              >
+                <Pencil size={14} /> Draw
+              </button>
+              <button
+                type="button"
+                onClick={() => setToolMode("pan")}
+                aria-pressed={toolMode === "pan"}
+                title="Pan mode"
+                style={{
+                  display: "flex", alignItems: "center", gap: 4,
+                  padding: "6px 9px", border: "none", borderLeft: "1px solid #cbd5e1",
+                  background: toolMode === "pan" ? "#0f172a" : "#fff",
+                  color: toolMode === "pan" ? "#fff" : "#0f172a",
+                  fontSize: 12, fontWeight: 600, cursor: "pointer",
+                }}
+              >
+                <Hand size={14} /> Pan
+              </button>
+            </div>
+
+            <div style={{ display: "inline-flex", border: "1px solid #cbd5e1", borderRadius: 8, overflow: "hidden" }} role="group" aria-label="Canvas zoom">
+              <button
+                type="button"
+                onClick={() => applyZoom(-ZOOM_STEP)}
+                disabled={view.zoom <= MIN_ZOOM}
+                aria-label="Zoom out"
+                title="Zoom out"
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  padding: "6px 8px", border: "none",
+                  background: "#fff", color: "#0f172a",
+                  cursor: view.zoom <= MIN_ZOOM ? "not-allowed" : "pointer",
+                  opacity: view.zoom <= MIN_ZOOM ? 0.45 : 1,
+                }}
+              >
+                <ZoomOut size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={handleResetView}
+                title="Reset zoom to 100%"
+                style={{
+                  display: "flex", alignItems: "center", gap: 3,
+                  padding: "6px 8px", border: "none", borderLeft: "1px solid #cbd5e1", borderRight: "1px solid #cbd5e1",
+                  background: "#fff", color: "#0f172a",
+                  fontSize: 12, fontWeight: 600, cursor: "pointer", minWidth: 58, justifyContent: "center",
+                }}
+              >
+                <RotateCcw size={12} /> {Math.round(view.zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => applyZoom(ZOOM_STEP)}
+                disabled={view.zoom >= MAX_ZOOM}
+                aria-label="Zoom in"
+                title="Zoom in"
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  padding: "6px 8px", border: "none",
+                  background: "#fff", color: "#0f172a",
+                  cursor: view.zoom >= MAX_ZOOM ? "not-allowed" : "pointer",
+                  opacity: view.zoom >= MAX_ZOOM ? 0.45 : 1,
+                }}
+              >
+                <ZoomIn size={14} />
+              </button>
+            </div>
+
             <button
+              type="button"
               onClick={handleUndo}
               disabled={strokes.length === 0}
-              style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a", fontSize: 13, cursor: strokes.length === 0 ? "not-allowed" : "pointer", opacity: strokes.length === 0 ? 0.5 : 1 }}
+              style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a", fontSize: 12, fontWeight: 600, cursor: strokes.length === 0 ? "not-allowed" : "pointer", opacity: strokes.length === 0 ? 0.5 : 1 }}
             >
-              <Undo2 size={15} /> Undo
+              <Undo2 size={14} /> Undo
             </button>
             <button
+              type="button"
               onClick={handleClear}
               disabled={strokes.length === 0}
-              style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a", fontSize: 13, cursor: strokes.length === 0 ? "not-allowed" : "pointer", opacity: strokes.length === 0 ? 0.5 : 1 }}
+              style={{ display: "flex", alignItems: "center", gap: 4, padding: "6px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a", fontSize: 12, fontWeight: 600, cursor: strokes.length === 0 ? "not-allowed" : "pointer", opacity: strokes.length === 0 ? 0.5 : 1 }}
             >
-              <Trash2 size={15} /> Clear
+              <Trash2 size={14} /> Clear
             </button>
           </div>
         </div>
@@ -569,6 +818,7 @@ export default function App() {
             touchAction: "none",
             background: "#fff",
             display: "block",
+            cursor: toolMode === "pan" ? "grab" : "crosshair",
           }}
         />
       </div>
