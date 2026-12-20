@@ -15,6 +15,15 @@ import {
   RotateCcw,
   Pencil,
   Hand,
+  Lock,
+  Unlock,
+  Flame,
+  Trophy,
+  ArrowRight,
+  AlertCircle,
+  Info,
+  Shapes,
+  Gamepad2,
 } from "lucide-react";
 import "katex/dist/katex.min.css";
 import katex from "katex";
@@ -25,12 +34,133 @@ const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3.0;
 const ZOOM_STEP = 0.25;
 const STROKE_WIDTH = 3;
-const COUNT_OPTIONS = [1, 2, 3, 4, 5];
+const MIN_COUNT = 1;
+const MAX_COUNT = 20;
+const COUNT_CHIPS = [1, 3, 5, 10, 20];
 const DIFFICULTY_OPTIONS = [
   { value: "easy", label: "Easy" },
   { value: "medium", label: "Medium" },
   { value: "hard", label: "Hard" },
 ];
+
+const SVG_ALLOWED_TAGS = new Set([
+  "svg",
+  "g",
+  "path",
+  "line",
+  "rect",
+  "circle",
+  "ellipse",
+  "polygon",
+  "polyline",
+  "text",
+  "tspan",
+]);
+
+const SVG_ATTR_MAP = {
+  viewbox: "viewBox",
+  width: "width",
+  height: "height",
+  x: "x",
+  y: "y",
+  x1: "x1",
+  y1: "y1",
+  x2: "x2",
+  y2: "y2",
+  cx: "cx",
+  cy: "cy",
+  r: "r",
+  rx: "rx",
+  ry: "ry",
+  d: "d",
+  points: "points",
+  fill: "fill",
+  stroke: "stroke",
+  "stroke-width": "strokeWidth",
+  "stroke-dasharray": "strokeDasharray",
+  "stroke-linecap": "strokeLinecap",
+  "stroke-linejoin": "strokeLinejoin",
+  opacity: "opacity",
+  "fill-opacity": "fillOpacity",
+  "stroke-opacity": "strokeOpacity",
+  "font-size": "fontSize",
+  "font-family": "fontFamily",
+  "font-weight": "fontWeight",
+  "text-anchor": "textAnchor",
+  "dominant-baseline": "dominantBaseline",
+  transform: "transform",
+  dx: "dx",
+  dy: "dy",
+  rotate: "rotate",
+};
+
+const UNSAFE_SVG_VALUE_RE = /(?:javascript:|vbscript:|data:|expression\s*\(|@import|url\s*\(|https?:\/\/)/i;
+const VALID_VIEWBOX_RE = /^-?\d+(?:\.\d+)?(?:\s+|,)-?\d+(?:\.\d+)?(?:\s+|,)\d+(?:\.\d+)?(?:\s+|,)\d+(?:\.\d+)?$/;
+
+function buildSafeSvgNode(node, key) {
+  if (node.nodeType === 3) {
+    return node.nodeValue;
+  }
+  if (node.nodeType !== 1) return null;
+
+  const tag = node.tagName.toLowerCase();
+  if (!SVG_ALLOWED_TAGS.has(tag)) return null;
+
+  const props = { key };
+  for (const attr of Array.from(node.attributes)) {
+    const rawName = attr.name.toLowerCase();
+    if (rawName.startsWith("on") || rawName === "xmlns") continue;
+    const reactName = SVG_ATTR_MAP[rawName];
+    if (!reactName) continue;
+    const val = (attr.value || "").trim();
+    if (UNSAFE_SVG_VALUE_RE.test(val)) continue;
+    if (rawName === "viewbox" && !VALID_VIEWBOX_RE.test(val)) continue;
+    props[reactName] = val;
+  }
+
+  if (tag === "svg") {
+    if (!props.viewBox) return null;
+    props.role = "img";
+    props["aria-label"] = "Problem diagram";
+    props.style = { width: "100%", maxWidth: 320, height: "auto", display: "block", margin: "0 auto" };
+    delete props.width;
+    delete props.height;
+  }
+
+  const children = Array.from(node.childNodes)
+    .map((child, idx) => buildSafeSvgNode(child, `${key}-${idx}`))
+    .filter((child) => child !== null && child !== "");
+
+  return React.createElement(tag, props, children.length > 0 ? children : undefined);
+}
+
+function SafeDiagram({ svg }) {
+  if (typeof svg !== "string" || !svg.trim()) return null;
+  if (typeof DOMParser === "undefined") return null;
+
+  const doc = new DOMParser().parseFromString(svg.trim(), "image/svg+xml");
+  if (doc.querySelector("parsererror")) return null;
+  const root = doc.documentElement;
+  if (!root || root.tagName.toLowerCase() !== "svg") return null;
+
+  const element = buildSafeSvgNode(root, "svg-root");
+  if (!element) return null;
+
+  return (
+    <div
+      style={{
+        marginTop: 12,
+        padding: 12,
+        borderRadius: 12,
+        background: "#f8fafc",
+        border: "1px solid #e2e8f0",
+        overflowX: "auto",
+      }}
+    >
+      {element}
+    </div>
+  );
+}
 
 function drawStroke(ctx, points, lineWidth = STROKE_WIDTH) {
   if (!points || points.length === 0) return;
@@ -158,8 +288,14 @@ export default function App() {
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
 
   const [count, setCount] = useState(1);
+  const [countInput, setCountInput] = useState("1");
+  const [extractAll, setExtractAll] = useState(false);
   const [difficulty, setDifficulty] = useState("medium");
   const [includeHints, setIncludeHints] = useState(true);
+  const [includeDiagrams, setIncludeDiagrams] = useState(false);
+  const [gameMode, setGameMode] = useState(true);
+  const [streak, setStreak] = useState(0);
+  const [bestStreak, setBestStreak] = useState(0);
 
   const [topic, setTopic] = useState("");
   const [problems, setProblems] = useState([]);
@@ -178,6 +314,16 @@ export default function App() {
   const view = viewByQuestion[activeIndex] || DEFAULT_VIEW;
   const feedback = feedbackByQuestion[activeIndex] || null;
   const showHint = Boolean(hintOpenByQuestion[activeIndex]);
+  const solvedCount = problems.reduce(
+    (acc, _, idx) => acc + (feedbackByQuestion[idx]?.is_correct ? 1 : 0),
+    0
+  );
+  const isQuestionUnlocked = (idx) =>
+    !gameMode ||
+    idx === 0 ||
+    Boolean(feedbackByQuestion[idx - 1]?.is_correct) ||
+    Boolean(feedbackByQuestion[idx]?.is_correct);
+  const allSolved = problems.length > 0 && solvedCount === problems.length;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -333,6 +479,31 @@ export default function App() {
       reader.readAsDataURL(file);
     });
 
+  const handleSelectCountChip = (num) => {
+    setExtractAll(false);
+    setCount(num);
+    setCountInput(String(num));
+  };
+
+  const handleCountInputChange = (e) => {
+    const val = e.target.value;
+    setExtractAll(false);
+    setCountInput(val);
+    const parsed = Number.parseInt(val, 10);
+    if (Number.isFinite(parsed)) {
+      setCount(Math.min(MAX_COUNT, Math.max(MIN_COUNT, parsed)));
+    }
+  };
+
+  const handleCountInputBlur = () => {
+    const parsed = Number.parseInt(countInput, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.min(MAX_COUNT, Math.max(MIN_COUNT, parsed))
+      : count;
+    setCount(clamped);
+    setCountInput(String(clamped));
+  };
+
   const handlePhotoUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -343,10 +514,19 @@ export default function App() {
     setViewByQuestion({});
     setCurrentStroke([]);
     setActiveIndex(0);
+    setStreak(0);
+    const parsedCount = Number.parseInt(countInput, 10);
+    const effectiveCount = Number.isFinite(parsedCount)
+      ? Math.min(MAX_COUNT, Math.max(MIN_COUNT, parsedCount))
+      : count;
+    setCount(effectiveCount);
+    setCountInput(String(effectiveCount));
     setLoading(
-      count === 1
-        ? "Reading photo & generating new problem..."
-        : `Reading photo & generating ${count} problems...`
+      extractAll
+        ? "Extracting all worksheet problems..."
+        : effectiveCount === 1
+          ? "Reading photo & generating new problem..."
+          : `Reading photo & generating ${effectiveCount} problems...`
     );
 
     try {
@@ -357,9 +537,11 @@ export default function App() {
         body: JSON.stringify({
           mode: "generate",
           imageBase64,
-          count,
+          count: effectiveCount,
+          extractAll,
           difficulty,
           includeHints,
+          includeDiagrams,
         }),
       });
       const data = await res.json();
@@ -388,6 +570,7 @@ export default function App() {
     if (!currentProblem || strokes.length === 0) return;
     setError("");
     const questionIndex = activeIndex;
+    const wasAlreadySolved = Boolean(feedbackByQuestion[questionIndex]?.is_correct);
     setLoading("Checking your handwritten steps...");
 
     try {
@@ -399,6 +582,8 @@ export default function App() {
         body: JSON.stringify({
           mode: "check",
           imageBase64,
+          problemDescription:
+            typeof currentProblem.description === "string" ? currentProblem.description : "",
           problemLatex:
             typeof currentProblem.problem_latex === "string"
               ? currentProblem.problem_latex
@@ -411,6 +596,17 @@ export default function App() {
         ...prev,
         [questionIndex]: data,
       }));
+      if (data.is_correct) {
+        if (!wasAlreadySolved) {
+          setStreak((prev) => {
+            const next = prev + 1;
+            setBestStreak((best) => Math.max(best, next));
+            return next;
+          });
+        }
+      } else {
+        setStreak(0);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -420,6 +616,7 @@ export default function App() {
 
   const handleSelectQuestion = (idx) => {
     if (idx === activeIndex) return;
+    if (!isQuestionUnlocked(idx)) return;
     isDrawingRef.current = false;
     isPanningRef.current = false;
     setCurrentStroke([]);
@@ -513,35 +710,86 @@ export default function App() {
           gap: 10,
         }}
       >
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>Questions</span>
-          <div style={{ display: "flex", gap: 6 }}>
-            {COUNT_OPTIONS.map((num) => {
-              const selected = count === num;
-              return (
-                <button
-                  key={num}
-                  type="button"
-                  onClick={() => setCount(num)}
-                  disabled={!!loading}
-                  aria-pressed={selected}
-                  style={{
-                    minWidth: 34,
-                    height: 32,
-                    borderRadius: 8,
-                    border: selected ? "1px solid #0f172a" : "1px solid #cbd5e1",
-                    background: selected ? "#0f172a" : "#fff",
-                    color: selected ? "#fff" : "#0f172a",
-                    fontSize: 13,
-                    fontWeight: 600,
-                    cursor: loading ? "not-allowed" : "pointer",
-                  }}
-                >
-                  {num}
-                </button>
-              );
-            })}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>Questions</span>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              {COUNT_CHIPS.map((num) => {
+                const selected = !extractAll && count === num;
+                return (
+                  <button
+                    key={num}
+                    type="button"
+                    onClick={() => handleSelectCountChip(num)}
+                    disabled={!!loading}
+                    aria-pressed={selected}
+                    style={{
+                      minWidth: 34,
+                      height: 32,
+                      borderRadius: 8,
+                      border: selected ? "1px solid #0f172a" : "1px solid #cbd5e1",
+                      background: selected ? "#0f172a" : "#fff",
+                      color: selected ? "#fff" : "#0f172a",
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: loading ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    {num}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setExtractAll((prev) => !prev)}
+                disabled={!!loading}
+                aria-pressed={extractAll}
+                title="Extract all problems from a large worksheet"
+                style={{
+                  height: 32,
+                  padding: "0 10px",
+                  borderRadius: 8,
+                  border: extractAll ? "1px solid #0f172a" : "1px solid #cbd5e1",
+                  background: extractAll ? "#0f172a" : "#fff",
+                  color: extractAll ? "#fff" : "#0f172a",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: loading ? "not-allowed" : "pointer",
+                }}
+              >
+                All
+              </button>
+              <input
+                type="number"
+                min={MIN_COUNT}
+                max={MAX_COUNT}
+                inputMode="numeric"
+                value={countInput}
+                disabled={!!loading || extractAll}
+                onChange={handleCountInputChange}
+                onBlur={handleCountInputBlur}
+                aria-label="Custom question count (1 to 20)"
+                title="Custom question count (1–20)"
+                style={{
+                  width: 56,
+                  height: 32,
+                  borderRadius: 8,
+                  border: "1px solid #cbd5e1",
+                  background: extractAll ? "#f1f5f9" : "#fff",
+                  color: "#0f172a",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  textAlign: "center",
+                  padding: "0 6px",
+                }}
+              />
+            </div>
           </div>
+          {extractAll && (
+            <div style={{ fontSize: 12, color: "#475569" }}>
+              <strong>Extract All Worksheet mode:</strong> pulls every distinct problem visible on the sheet (up to 40).
+            </div>
+          )}
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -574,27 +822,98 @@ export default function App() {
           </div>
         </div>
 
-        <label
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 8,
-            fontSize: 13,
-            fontWeight: 600,
-            color: "#334155",
-            cursor: loading ? "not-allowed" : "pointer",
-            userSelect: "none",
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={includeHints}
-            disabled={!!loading}
-            onChange={(e) => setIncludeHints(e.target.checked)}
-            style={{ width: 16, height: 16, accentColor: "#0f172a", cursor: loading ? "not-allowed" : "pointer" }}
-          />
-          Include hints
-        </label>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, paddingTop: 2 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14 }}>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 13,
+                fontWeight: 600,
+                color: "#334155",
+                cursor: loading ? "not-allowed" : "pointer",
+                userSelect: "none",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={includeHints}
+                disabled={!!loading}
+                onChange={(e) => setIncludeHints(e.target.checked)}
+                style={{ width: 16, height: 16, accentColor: "#0f172a", cursor: loading ? "not-allowed" : "pointer" }}
+              />
+              Hints
+            </label>
+            <label
+              title="Optional SVG diagrams for geometry/graphs (can slow down large worksheets)"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 13,
+                fontWeight: 600,
+                color: "#334155",
+                cursor: loading ? "not-allowed" : "pointer",
+                userSelect: "none",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={includeDiagrams}
+                disabled={!!loading}
+                onChange={(e) => setIncludeDiagrams(e.target.checked)}
+                style={{ width: 16, height: 16, accentColor: "#0f172a", cursor: loading ? "not-allowed" : "pointer" }}
+              />
+              <Shapes size={14} /> Diagrams
+              <span style={{ fontSize: 11, fontWeight: 500, color: "#64748b" }}>(slower)</span>
+            </label>
+          </div>
+
+          <div style={{ display: "inline-flex", border: "1px solid #cbd5e1", borderRadius: 8, overflow: "hidden" }} role="group" aria-label="Progression mode">
+            <button
+              type="button"
+              onClick={() => setGameMode(true)}
+              aria-pressed={gameMode}
+              title="Solve each question to unlock the next"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "5px 9px",
+                border: "none",
+                background: gameMode ? "#0f172a" : "#fff",
+                color: gameMode ? "#fff" : "#0f172a",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              <Gamepad2 size={13} /> Game
+            </button>
+            <button
+              type="button"
+              onClick={() => setGameMode(false)}
+              aria-pressed={!gameMode}
+              title="Unlock all questions freely"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "5px 9px",
+                border: "none",
+                borderLeft: "1px solid #cbd5e1",
+                background: !gameMode ? "#0f172a" : "#fff",
+                color: !gameMode ? "#fff" : "#0f172a",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              <Unlock size={13} /> Free
+            </button>
+          </div>
+        </div>
       </section>
 
       {loading && (
@@ -611,16 +930,50 @@ export default function App() {
 
       {currentProblem ? (
         <div style={{ background: "#fff", color: "#0f172a", border: "1px solid #e2e8f0", borderRadius: 16, padding: 16, marginBottom: 16 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 700, color: "#334155" }}>
+              <span>Progress: {solvedCount}/{problems.length}</span>
+              {allSolved && (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: 999, background: "#dcfce7", color: "#166534", fontSize: 11 }}>
+                  <Trophy size={12} /> Complete!
+                </span>
+              )}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 700, color: "#0f172a" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 3, padding: "2px 8px", borderRadius: 999, background: streak > 0 ? "#ffedd5" : "#f1f5f9", color: streak > 0 ? "#9a3412" : "#475569" }}>
+                <Flame size={13} /> Streak: {streak}
+              </span>
+              {bestStreak > 0 && (
+                <span style={{ fontSize: 11, fontWeight: 600, color: "#64748b" }}>
+                  Best: {bestStreak}
+                </span>
+              )}
+            </div>
+          </div>
+          <div style={{ width: "100%", height: 6, background: "#e2e8f0", borderRadius: 999, overflow: "hidden", marginBottom: 12 }}>
+            <div
+              style={{
+                width: `${problems.length > 0 ? Math.round((solvedCount / problems.length) * 100) : 0}%`,
+                height: "100%",
+                background: "#16a34a",
+                transition: "width 0.25s ease",
+              }}
+            />
+          </div>
+
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }} role="tablist" aria-label="Practice questions">
             {problems.map((_, idx) => {
               const isActive = idx === activeIndex;
               const isDone = Boolean(feedbackByQuestion[idx]?.is_correct);
+              const unlocked = isQuestionUnlocked(idx);
               return (
                 <button
                   key={idx}
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  disabled={!unlocked}
+                  title={unlocked ? `Open Q${idx + 1}` : `Solve Q${idx} to unlock Q${idx + 1}`}
                   onClick={() => handleSelectQuestion(idx)}
                   style={{
                     display: "inline-flex",
@@ -629,26 +982,39 @@ export default function App() {
                     padding: "6px 12px",
                     borderRadius: 999,
                     border: isActive ? "1px solid #0f172a" : "1px solid #cbd5e1",
-                    background: isActive ? "#0f172a" : isDone ? "#dcfce7" : "#f8fafc",
-                    color: isActive ? "#fff" : isDone ? "#166534" : "#0f172a",
+                    background: isActive ? "#0f172a" : isDone ? "#dcfce7" : unlocked ? "#f8fafc" : "#f1f5f9",
+                    color: isActive ? "#fff" : isDone ? "#166534" : unlocked ? "#0f172a" : "#94a3b8",
                     fontSize: 13,
                     fontWeight: 600,
-                    cursor: "pointer",
+                    cursor: unlocked ? "pointer" : "not-allowed",
+                    opacity: unlocked ? 1 : 0.75,
                   }}
                 >
                   Q{idx + 1}
                   {isDone && <CheckCircle2 size={13} color={isActive ? "#86efac" : "#16a34a"} />}
+                  {!unlocked && <Lock size={12} />}
                 </button>
               );
             })}
           </div>
 
-          <div style={{ fontSize: 12, fontWeight: 600, color: "#64748b", textTransform: "uppercase", marginBottom: 8 }}>
-            {currentProblem.topic || topic}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: "#64748b", textTransform: "uppercase" }}>
+              {currentProblem.topic || topic}
+            </span>
+            <span style={{ fontSize: 11, fontWeight: 600, color: "#64748b" }}>
+              Q{activeIndex + 1} of {problems.length}
+            </span>
           </div>
+          {currentProblem.description && (
+            <p style={{ margin: "0 0 10px", fontSize: 14, lineHeight: 1.5, color: "#334155" }}>
+              {currentProblem.description}
+            </p>
+          )}
           <div style={{ fontSize: 18, overflowX: "auto", color: "#0f172a" }}>
             <SafeMath expression={currentProblem.problem_latex} fallback={currentProblem.problem_text} />
           </div>
+          {currentProblem.diagram_svg && <SafeDiagram svg={currentProblem.diagram_svg} />}
           {currentProblem.hint && (
             <div style={{ marginTop: 12 }}>
               <button
@@ -861,6 +1227,100 @@ export default function App() {
             {feedback.is_correct ? "Correct!" : "Almost there — check this step:"}
           </div>
           <p style={{ margin: 0, fontSize: 14, lineHeight: 1.5 }}>{feedback.feedback}</p>
+
+          {Array.isArray(feedback.step_breakdown) && feedback.step_breakdown.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", color: "#334155", marginBottom: 6 }}>
+                Step Breakdown
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {feedback.step_breakdown.map((item, idx) => {
+                  const statusColor =
+                    item.status === "correct"
+                      ? { bg: "#f0fdf4", border: "#86efac", text: "#166534", label: "OK" }
+                      : item.status === "error"
+                        ? { bg: "#fef2f2", border: "#fca5a5", text: "#991b1b", label: "Fix" }
+                        : { bg: "#f0f9ff", border: "#bae6fd", text: "#0369a1", label: "Tip" };
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: 10,
+                        background: statusColor.bg,
+                        border: `1px solid ${statusColor.border}`,
+                        color: "#0f172a",
+                        fontSize: 13,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
+                        {item.status === "correct" ? (
+                          <CheckCircle2 size={14} color={statusColor.text} />
+                        ) : item.status === "error" ? (
+                          <AlertCircle size={14} color={statusColor.text} />
+                        ) : (
+                          <Info size={14} color={statusColor.text} />
+                        )}
+                        <span style={{ color: statusColor.text, fontSize: 11, textTransform: "uppercase" }}>
+                          {statusColor.label}
+                        </span>
+                        <span>{item.step}</span>
+                      </div>
+                      {item.note && (
+                        <div style={{ marginTop: 3, color: "#334155", fontSize: 12 }}>
+                          {item.note}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {feedback.final_explanation && (
+            <div
+              style={{
+                marginTop: 12,
+                padding: "10px 12px",
+                borderRadius: 10,
+                background: "rgba(255, 255, 255, 0.78)",
+                border: `1px solid ${feedback.is_correct ? "#86efac" : "#fcd34d"}`,
+                color: "#0f172a",
+                fontSize: 13,
+                lineHeight: 1.5,
+              }}
+            >
+              <strong style={{ display: "block", fontSize: 12, textTransform: "uppercase", color: "#334155", marginBottom: 3 }}>
+                Explanation
+              </strong>
+              {feedback.final_explanation}
+            </div>
+          )}
+
+          {feedback.is_correct && activeIndex + 1 < problems.length && (
+            <button
+              type="button"
+              onClick={() => handleSelectQuestion(activeIndex + 1)}
+              style={{
+                marginTop: 12,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "9px 14px",
+                borderRadius: 10,
+                border: "none",
+                background: "#16a34a",
+                color: "#fff",
+                fontSize: 14,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              Next Question (Q{activeIndex + 2}) <ArrowRight size={16} />
+            </button>
+          )}
         </div>
       )}
     </div>
